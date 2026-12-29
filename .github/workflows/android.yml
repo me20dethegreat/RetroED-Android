@@ -51,7 +51,7 @@ jobs:
           arch: android
           cache: true
 
-      # Injects a direct 44px font + stylesheet onto QApplication so Qt Android cannot ignore it
+      # Injects a delayed 48px font + stylesheet override onto QApplication and prints the patched snippet
       - name: Set 4x UI scale for Android
         run: |
           python3 -c '
@@ -61,36 +61,47 @@ jobs:
           p = Path("RetroEDv2/main.cpp")
           text = p.read_text(errors="ignore")
 
-          # Remove any previous qputenv / scale patches
+          # Add QTimer include if missing
+          if "#include <QTimer>" not in text:
+              text = "#include <QTimer>\n" + text
+
+          # Remove any previous patches we tried
           text = re.sub(r".*qputenv\s*\(\s*\"QT_(SCALE_FACTOR|FONT_DPI|AUTO_SCREEN_SCALE_FACTOR)\".*\n?", "", text)
           text = re.sub(r".*AA_EnableHighDpiScaling.*\n?", "", text)
 
-          # Match "QApplication a(argc, argv);" (captures the variable name, e.g., a or app)
           pattern = re.compile(r"(QApplication\s+(\w+)\s*\([^)]*\)\s*;)")
           m = pattern.search(text)
           if not m:
-              print("ERROR: Could not find QApplication constructor in RetroEDv2/main.cpp")
+              print("ERROR: Could not find QApplication in RetroEDv2/main.cpp")
               sys.exit(1)
 
           var = m.group(2)
           after = (
               "\n#ifdef Q_OS_ANDROID\n"
-              f"QFont _af = {var}.font();\n"
-              "_af.setPixelSize(44);\n"
-              f"{var}.setFont(_af);\n"
-              f"{var}.setStyleSheet(\""
-              "* { font-size: 44px; } "
-              "QMenuBar { min-height: 70px; padding: 8px; } "
-              "QMenuBar::item { padding: 14px 22px; } "
-              "QMenu::item { padding: 18px 36px; } "
-              "QPushButton, QToolButton { min-height: 64px; padding: 10px 18px; }"
+              f"auto _applyBigUI = [&{var}]() {{\n"
+              f"    QFont _af = {var}.font();\n"
+              "    _af.setPixelSize(48);\n"
+              f"    {var}.setFont(_af);\n"
+              f"    {var}.setStyleSheet(\""
+              "* { font-size: 48px !important; } "
+              "QMenuBar { min-height: 80px; padding: 10px; background: #2b2b2b; } "
+              "QMenuBar::item { padding: 16px 26px; color: white; } "
+              "QMenu::item { padding: 20px 40px; } "
+              "QPushButton, QToolButton { min-height: 72px; padding: 12px 20px; }"
               "\");\n"
+              "};\n"
+              "_applyBigUI();\n"
+              "QTimer::singleShot(1000, _applyBigUI);\n"
               "#endif\n"
           )
 
           new_text = text[:m.end()] + after + text[m.end():]
           p.write_text(new_text)
-          print(f"INJECTED direct 44px font + stylesheet onto {var} in {p}")
+          print(f"INJECTED delayed 48px UI override onto {var} in {p}")
+          print("--- Snippet of patched main.cpp ---")
+          start = max(0, m.start() - 100)
+          end = min(len(new_text), m.end() + len(after) + 150)
+          print(new_text[start:end])
           '
 
       # Restricted to arm64-v8a for faster test builds (remove ANDROID_ABIS to build both ABIs again)
