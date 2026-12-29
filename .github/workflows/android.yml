@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    name: APK (armeabi-v7a + arm64-v8a)
+    name: APK (arm64-v8a)
     runs-on: ubuntu-22.04
     env:
       QT_VERSION: 5.15.2
@@ -49,35 +49,44 @@ jobs:
           arch: android
           cache: true
 
-      # Adds 4x UI scaling for Android right before QApplication starts
+      # Strips any old QT_SCALE_FACTOR / QT_FONT_DPI lines and forces 4.0x Android UI scaling
       - name: Set 4x UI scale for Android
         run: |
           python3 -c '
           from pathlib import Path
+          import re, sys
+
           p = Path("RetroEDv2/main.cpp")
-          text = p.read_text()
-          snippet = """#ifdef Q_OS_ANDROID
-          qputenv("QT_SCALE_FACTOR", "4.0");
-          #endif
-          QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-          """
-          if "QT_SCALE_FACTOR" not in text:
-              updated = text.replace("QApplication ", snippet + "QApplication ", 1)
-              p.write_text(updated)
-              print("Patched RetroEDv2/main.cpp for 4.0x Android UI scaling.")
-          else:
-              print("QT_SCALE_FACTOR already present, skipping patch.")
+          text = p.read_text(errors="ignore")
+
+          text = re.sub(r".*qputenv\s*\(\s*\"QT_(SCALE_FACTOR|FONT_DPI|AUTO_SCREEN_SCALE_FACTOR)\".*\n?", "", text)
+
+          snippet = (
+              "#ifdef Q_OS_ANDROID\n"
+              "qputenv(\"QT_AUTO_SCREEN_SCALE_FACTOR\", \"0\");\n"
+              "qputenv(\"QT_SCALE_FACTOR\", \"4.0\");\n"
+              "qputenv(\"QT_FONT_DPI\", \"384\");\n"
+              "#endif\n"
+              "QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);\n"
+          )
+
+          pattern = re.compile(r"(QApplication\s+\w+\s*\()")
+          if not pattern.search(text):
+              print("ERROR: Could not find QApplication in RetroEDv2/main.cpp")
+              sys.exit(1)
+
+          p.write_text(pattern.sub(snippet + r"\1", text, count=1))
+          print("FORCE-PATCHED RetroEDv2/main.cpp for 4.0x Android UI scaling.")
           '
 
-      # ANDROID_ABIS (armeabi-v7a for 32-bit phones like the Moto C + arm64-v8a) comes from the .pro,
-      # so this builds ONE multi-ABI APK
+      # Restricted to arm64-v8a for faster test builds (remove ANDROID_ABIS to build both ABIs again)
       - name: Configure
         env:
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           mkdir build && cd build
-          qmake ../RetroEDv2/RetroEDv2.pro -spec android-clang CONFIG+=release
+          qmake ../RetroEDv2/RetroEDv2.pro -spec android-clang CONFIG+=release ANDROID_ABIS="arm64-v8a"
 
       # -k keeps going after an error so a single run lists every compile error
       - name: Compile
