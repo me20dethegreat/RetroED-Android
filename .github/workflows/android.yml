@@ -49,6 +49,26 @@ jobs:
           arch: android
           cache: true
 
+      # Adds 4x UI scaling for Android right before QApplication starts
+      - name: Set 4x UI scale for Android
+        run: |
+          python3 -c '
+          from pathlib import Path
+          p = Path("RetroEDv2/main.cpp")
+          text = p.read_text()
+          snippet = """#ifdef Q_OS_ANDROID
+          qputenv("QT_SCALE_FACTOR", "4.0");
+          #endif
+          QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+          """
+          if "QT_SCALE_FACTOR" not in text:
+              updated = text.replace("QApplication ", snippet + "QApplication ", 1)
+              p.write_text(updated)
+              print("Patched RetroEDv2/main.cpp for 4.0x Android UI scaling.")
+          else:
+              print("QT_SCALE_FACTOR already present, skipping patch.")
+          '
+
       # ANDROID_ABIS (armeabi-v7a for 32-bit phones like the Moto C + arm64-v8a) comes from the .pro,
       # so this builds ONE multi-ABI APK
       - name: Configure
