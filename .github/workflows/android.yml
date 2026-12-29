@@ -30,8 +30,8 @@ jobs:
           # Qt 5.15's Gradle/Android plugin is old: it breaks when androiddeployqt picks the newest
           # platform/build-tools of the runner image, so leave only the ones Qt 5.15 is happy with
           cd "$ANDROID_SDK_ROOT"
-          for d in platforms/*;   do [ "$d" = "platforms/android-29" ]    || rm -rf "$d"; done
-          for d in build-tools/*; do [ "$d" = "build-tools/29.0.3" ]      || rm -rf "$d"; done
+          for d in platforms/*;   do [ "$d" = "platforms/android-29" ]    \vert{}\vert{} rm -rf "$d"; done
+          for d in build-tools/*; do [ "$d" = "build-tools/29.0.3" ]      \vert{}\vert{} rm -rf "$d"; done
           ls platforms build-tools
 
       # Qt 5.15 expects NDK r21e
@@ -49,7 +49,7 @@ jobs:
           arch: android
           cache: true
 
-      # Strips any old QT_SCALE_FACTOR / QT_FONT_DPI lines and forces 4.0x Android UI scaling
+      # Injects a direct 44px font + stylesheet onto QApplication so Qt Android cannot ignore it
       - name: Set 4x UI scale for Android
         run: |
           python3 -c '
@@ -59,24 +59,36 @@ jobs:
           p = Path("RetroEDv2/main.cpp")
           text = p.read_text(errors="ignore")
 
+          # Remove any previous qputenv / scale patches
           text = re.sub(r".*qputenv\s*\(\s*\"QT_(SCALE_FACTOR|FONT_DPI|AUTO_SCREEN_SCALE_FACTOR)\".*\n?", "", text)
+          text = re.sub(r".*AA_EnableHighDpiScaling.*\n?", "", text)
 
-          snippet = (
-              "#ifdef Q_OS_ANDROID\n"
-              "qputenv(\"QT_AUTO_SCREEN_SCALE_FACTOR\", \"0\");\n"
-              "qputenv(\"QT_SCALE_FACTOR\", \"4.0\");\n"
-              "qputenv(\"QT_FONT_DPI\", \"384\");\n"
-              "#endif\n"
-              "QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);\n"
-          )
-
-          pattern = re.compile(r"(QApplication\s+\w+\s*\()")
-          if not pattern.search(text):
-              print("ERROR: Could not find QApplication in RetroEDv2/main.cpp")
+          # Match "QApplication a(argc, argv);" (captures the variable name, e.g., a or app)
+          pattern = re.compile(r"(QApplication\s+(\w+)\s*\([^)]*\)\s*;)")
+          m = pattern.search(text)
+          if not m:
+              print("ERROR: Could not find QApplication constructor in RetroEDv2/main.cpp")
               sys.exit(1)
 
-          p.write_text(pattern.sub(snippet + r"\1", text, count=1))
-          print("FORCE-PATCHED RetroEDv2/main.cpp for 4.0x Android UI scaling.")
+          var = m.group(2)
+          after = (
+              "\n#ifdef Q_OS_ANDROID\n"
+              f"QFont _af = {var}.font();\n"
+              "_af.setPixelSize(44);\n"
+              f"{var}.setFont(_af);\n"
+              f"{var}.setStyleSheet(\""
+              "* { font-size: 44px; } "
+              "QMenuBar { min-height: 70px; padding: 8px; } "
+              "QMenuBar::item { padding: 14px 22px; } "
+              "QMenu::item { padding: 18px 36px; } "
+              "QPushButton, QToolButton { min-height: 64px; padding: 10px 18px; }"
+              "\");\n"
+              "#endif\n"
+          )
+
+          new_text = text[:m.end()] + after + text[m.end():]
+          p.write_text(new_text)
+          print(f"INJECTED direct 44px font + stylesheet onto {var} in {p}")
           '
 
       # Restricted to arm64-v8a for faster test builds (remove ANDROID_ABIS to build both ABIs again)
@@ -118,21 +130,4 @@ jobs:
           echo "Found: $UNSIGNED"
           "$ANDROID_SDK_ROOT/build-tools/29.0.3/apksigner" sign \
               --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
-              --out "$GITHUB_WORKSPACE/RetroED.apk" "$UNSIGNED"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RetroED-android
-          path: RetroED.apk
-          if-no-files-found: error
-
-      # If something failed, print ONLY the error lines (short enough to paste)
-      - name: Show errors
-        if: failure()
-        run: |
-          echo "=== compile errors ==="
-          grep -hE -A2 "error:|Project ERROR|undefined reference|fatal" compile.log 2>/dev/null | head -n 120 || true
-          echo "=== gradle / packaging errors ==="
-          grep -hE -B2 -A14 "What went wrong|FAILURE|Could not|Execution failed|androiddeployqt" package.log 2>/dev/null | head -n 120 || true
-          echo "=== last lines of package.log ==="
-          tail -n 40 package.log 2>/dev/null || true
+              --out "$GITHUB
